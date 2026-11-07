@@ -1,4 +1,4 @@
-package de.fenceping.app
+package de.fencednote.app
 
 import android.content.Context
 

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FencePing"
+rootProject.name = "FencedNote"
 include(":app")

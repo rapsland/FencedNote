@@ -1,4 +1,4 @@
-package de.fenceping.app
+package de.fencednote.app
 
 import android.app.Application
 import android.app.NotificationChannel
@@ -27,18 +27,6 @@ class App : Application() {
     }
 
     companion object {
-        const val CHANNEL_ID = "fenceping_alerts"
-        const val PREFS = "fenceping"
-        const val KEY_LAT = "lat"
-        const val KEY_LON = "lon"
-        const val KEY_RADIUS = "radius"
-        const val KEY_LABEL = "label"
-        const val KEY_ARMED = "armed"
-        const val KEY_LAST_EVENT = "last_event"
-        const val KEY_TRIGGER_COUNT = "trigger_count"
-        const val FENCE_ID = "manual_point"
-        const val DEFAULT_LAT = 51.6736
-        const val DEFAULT_LON = 8.3448
-        const val DEFAULT_RADIUS = 300
+        const val CHANNEL_ID = "fencednote_alerts"
     }
 }

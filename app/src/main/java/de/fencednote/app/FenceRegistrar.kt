@@ -1,4 +1,4 @@
-package de.fenceping.app
+package de.fencednote.app
 
 import android.Manifest
 import android.app.PendingIntent
@@ -11,10 +11,6 @@ import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
 
-/**
- * Registers a single circular geofence with Play Services.
- * The fence lives in GMS, not in this process — it fires after the app is killed.
- */
 class FenceRegistrar(private val context: Context) {
     private val client = LocationServices.getGeofencingClient(context)
 
@@ -30,54 +26,42 @@ class FenceRegistrar(private val context: Context) {
         return true
     }
 
-    fun register(lat: Double, lon: Double, radiusM: Float, onDone: (Boolean, String) -> Unit) {
+    fun addGeofence(note: Note, onDone: (Boolean, String) -> Unit) {
         if (!canRegister()) {
-            onDone(false, "Fine + Hintergrund-Standort fehlen")
+            onDone(false, "Berechtigungen fehlen")
             return
         }
         val fence = Geofence.Builder()
-            .setRequestId(App.FENCE_ID)
-            .setCircularRegion(lat, lon, radiusM.coerceIn(50f, 2000f))
+            .setRequestId(note.id.toString())
+            .setCircularRegion(note.lat, note.lon, note.radius.toFloat().coerceIn(50f, 2000f))
             .setExpirationDuration(Geofence.NEVER_EXPIRE)
-            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER)
             .setNotificationResponsiveness(0)
-            .setLoiteringDelay(0)
             .build()
+
         val request = GeofencingRequest.Builder()
             .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
             .addGeofence(fence)
             .build()
 
-        client.removeGeofences(listOf(App.FENCE_ID)).addOnCompleteListener {
-            try {
-                client.addGeofences(request, pendingIntent())
-                    .addOnSuccessListener {
-                        Log.i(TAG, "Geofence armed lat=$lat lon=$lon r=$radiusM")
-                        onDone(true, "Geofence aktiv · Play Services überwacht den Punkt")
-                    }
-                    .addOnFailureListener { e ->
-                        Log.e(TAG, "addGeofences failed", e)
-                        onDone(false, "Play Services: ${e.message}")
-                    }
-            } catch (se: SecurityException) {
-                onDone(false, "SecurityException: ${se.message}")
-            }
+        try {
+            client.addGeofences(request, pendingIntent())
+                .addOnSuccessListener { onDone(true, "OK") }
+                .addOnFailureListener { e -> onDone(false, e.message ?: "Error") }
+        } catch (se: SecurityException) {
+            onDone(false, se.message ?: "SecurityException")
         }
     }
 
-    fun disarm(onDone: (Boolean, String) -> Unit) {
-        client.removeGeofences(listOf(App.FENCE_ID))
-            .addOnSuccessListener { onDone(true, "Geofence entfernt") }
-            .addOnFailureListener { e -> onDone(false, e.message ?: "remove failed") }
+    fun removeGeofence(id: Long, onDone: (Boolean) -> Unit) {
+        client.removeGeofences(listOf(id.toString()))
+            .addOnSuccessListener { onDone(true) }
+            .addOnFailureListener { onDone(false) }
     }
 
     private fun pendingIntent(): PendingIntent {
         val intent = Intent(context, GeofenceReceiver::class.java)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         return PendingIntent.getBroadcast(context, 42, intent, flags)
-    }
-
-    companion object {
-        private const val TAG = "FenceRegistrar"
     }
 }
