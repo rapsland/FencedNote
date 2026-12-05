@@ -55,8 +55,15 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 val trial = remember { TrialManager(this) }
-                if (trial.isExpired()) {
-                    LockedScreen()
+                var isExpired by remember { mutableStateOf(trial.isExpired()) }
+                LaunchedEffect(Unit) {
+                    val status = trial.checkSubscriptionOnline("fencednote")
+                    if (status.isActive) {
+                        isExpired = false
+                    }
+                }
+                if (isExpired) {
+                    LockedScreen(trial = trial, onUnlocked = { isExpired = false })
                 } else {
                     NoteApp(db, registrar)
                 }
@@ -618,6 +625,101 @@ fun SettingsScreen(settings: SettingsManager, onClose: () -> Unit) {
 }
 
 @Composable
-fun LockedScreen() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Testphase abgelaufen") }
+fun LockedScreen(trial: TrialManager, onUnlocked: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var codeInput by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+    val accountId = remember { trial.getAccountId() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Testphase abgelaufen", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Gib einen Aktivierungscode ein oder verlängere deinen Account über AppAdmin Manager.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.Gray
+        )
+        Spacer(Modifier.height(16.dp))
+
+        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Account-ID", fontSize = 11.sp, color = Color.Gray)
+                    Text(accountId, fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Account-ID", accountId))
+                    statusMessage = "Account-ID kopiert"
+                }) {
+                    Text("Kopieren")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = codeInput,
+            onValueChange = { codeInput = it },
+            label = { Text("Aktivierungscode") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(12.dp))
+
+        Button(
+            onClick = {
+                scope.launch {
+                    isBusy = true
+                    val (ok, msg) = trial.redeemCodeOnline(codeInput)
+                    isBusy = false
+                    statusMessage = msg
+                    if (ok) onUnlocked()
+                }
+            },
+            enabled = !isBusy && codeInput.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (isBusy) "Prüfe..." else "Code einlösen")
+        }
+
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    isBusy = true
+                    val res = trial.checkSubscriptionOnline("fencednote")
+                    isBusy = false
+                    if (res.isActive) {
+                        onUnlocked()
+                    } else {
+                        statusMessage = "Noch nicht aktiv (Status: ${res.status})"
+                    }
+                }
+            },
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Status prüfen")
+        }
+
+        if (statusMessage != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(statusMessage!!, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+        }
+    }
 }
