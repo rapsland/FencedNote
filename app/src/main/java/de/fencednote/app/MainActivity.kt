@@ -57,15 +57,17 @@ class MainActivity : ComponentActivity() {
                 val trial = remember { TrialManager(this) }
                 var isExpired by remember { mutableStateOf(trial.isExpired()) }
                 LaunchedEffect(Unit) {
-                    val status = trial.checkSubscriptionOnline("fencednote")
-                    if (status.isActive) {
-                        isExpired = false
+                    val status = trial.checkSubscriptionOnline(TrialManager.APP_ID)
+                    isExpired = if (status.hasSubscription) {
+                        !status.isActive
+                    } else {
+                        trial.isExpired()
                     }
                 }
                 if (isExpired) {
                     LockedScreen(trial = trial, onUnlocked = { isExpired = false })
                 } else {
-                    NoteApp(db, registrar)
+                    NoteApp(db, registrar, trial, onSubscriptionLocked = { isExpired = true })
                 }
             }
         }
@@ -171,7 +173,12 @@ suspend fun parseCoordsFromInput(input: String): Pair<Double, Double>? = withCon
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NoteApp(db: NoteDatabase, registrar: FenceRegistrar) {
+fun NoteApp(
+    db: NoteDatabase,
+    registrar: FenceRegistrar,
+    trial: TrialManager,
+    onSubscriptionLocked: () -> Unit
+) {
     val context = LocalContext.current
     var notes by remember { mutableStateOf(emptyList<Note>()) }
     var locations by remember { mutableStateOf(emptyList<SavedLocation>()) }
@@ -196,7 +203,12 @@ fun NoteApp(db: NoteDatabase, registrar: FenceRegistrar) {
             LocationEditor(db, onClose = { screen = "notes" })
         }
         "settings" -> {
-            SettingsScreen(settings, onClose = { screen = "notes" })
+            SettingsScreen(
+                settings = settings,
+                trial = trial,
+                onSubscriptionLocked = onSubscriptionLocked,
+                onClose = { screen = "notes" }
+            )
         }
         else -> {
             Scaffold(
@@ -547,11 +559,44 @@ fun LocationEditor(db: NoteDatabase, onClose: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(settings: SettingsManager, onClose: () -> Unit) {
+fun SettingsScreen(
+    settings: SettingsManager,
+    trial: TrialManager,
+    onSubscriptionLocked: () -> Unit,
+    onClose: () -> Unit
+) {
     BackHandler { onClose() }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var cooldown by remember { mutableStateOf(settings.cooldownMinutes) }
     var radius by remember { mutableStateOf(settings.defaultRadius.toFloat()) }
+
+    val accountId = remember { trial.getAccountId() }
+    var subStatus by remember { mutableStateOf(trial.getSubscriptionStatus()) }
+    var subPlan by remember { mutableStateOf(trial.getSubscriptionPlan()) }
+    var expDate by remember { mutableStateOf(trial.getFormattedExpirationDate()) }
+    var remDays by remember { mutableStateOf(trial.remainingDays()) }
+    var isPaid by remember { mutableStateOf(trial.isPaidActive()) }
+    var codeInput by remember { mutableStateOf("") }
+    var subMessage by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+
+    fun refreshLocalSubState() {
+        subStatus = trial.getSubscriptionStatus()
+        subPlan = trial.getSubscriptionPlan()
+        expDate = trial.getFormattedExpirationDate()
+        remDays = trial.remainingDays()
+        isPaid = trial.isPaidActive()
+    }
+
+    LaunchedEffect(Unit) {
+        val online = trial.checkSubscriptionOnline(TrialManager.APP_ID)
+        refreshLocalSubState()
+        if (online.hasSubscription && !online.isActive) {
+            onSubscriptionLocked()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -573,6 +618,123 @@ fun SettingsScreen(settings: SettingsManager, onClose: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            // Abonnement & Account Karte
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Abonnement & Account", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    val statusLabel = when {
+                        isPaid -> "Aktiv (${subPlan ?: "FencedNote Pro"})"
+                        subStatus.equals("expired", ignoreCase = true) || subStatus.equals("canceled", ignoreCase = true) -> "Abgelaufen / Deaktiviert"
+                        else -> "Testphase (${subPlan ?: "10-Tage Trial"})"
+                    }
+                    Text(
+                        text = statusLabel,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isPaid) Color(0xFF1B4D3E) else Color(0xFFB45309)
+                    )
+                    if (!expDate.isNullOrBlank()) {
+                        Text("Gültig bis: $expDate ($remDays Tage verbleibend)", fontSize = 13.sp, color = Color.DarkGray)
+                    }
+
+                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Account-ID", fontSize = 11.sp, color = Color.Gray)
+                                Text(accountId, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Account-ID", accountId))
+                                subMessage = "Account-ID kopiert"
+                            }) {
+                                Text("Kopieren")
+                            }
+                        }
+                    }
+
+                    if (!isPaid) {
+                        OutlinedTextField(
+                            value = codeInput,
+                            onValueChange = { codeInput = it; subMessage = null },
+                            label = { Text("Aktivierungscode (z.B. FENCEDNOTE-PRO-...)") },
+                            singleLine = true,
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        val (ok, msg) = trial.redeemCodeOnline(codeInput)
+                                        isBusy = false
+                                        subMessage = msg
+                                        if (ok) codeInput = ""
+                                        refreshLocalSubState()
+                                    }
+                                },
+                                enabled = !isBusy && codeInput.isNotBlank(),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isBusy) "Prüfe..." else "Code einlösen")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        val res = trial.checkSubscriptionOnline(TrialManager.APP_ID)
+                                        isBusy = false
+                                        refreshLocalSubState()
+                                        subMessage = if (res.hasSubscription) {
+                                            "Status: ${res.status} (${if (res.isActive) "aktiv" else "inaktiv"})"
+                                        } else {
+                                            "Kein Online-Abo gefunden"
+                                        }
+                                        if (res.hasSubscription && !res.isActive) {
+                                            onSubscriptionLocked()
+                                        }
+                                    }
+                                },
+                                enabled = !isBusy
+                            ) {
+                                Text("Prüfen")
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    val res = trial.checkSubscriptionOnline(TrialManager.APP_ID)
+                                    isBusy = false
+                                    refreshLocalSubState()
+                                    subMessage = "Status aktualisiert: ${res.status}"
+                                    if (res.hasSubscription && !res.isActive) {
+                                        onSubscriptionLocked()
+                                    }
+                                }
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Online-Status aktualisieren")
+                        }
+                    }
+
+                    if (!subMessage.isNullOrBlank()) {
+                        Text(subMessage!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
             Text("Benachrichtigungs-Cooldown", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text("Verhindert zu häufige Benachrichtigungen im selben Bereich.", fontSize = 12.sp, color = Color.Gray)
             
